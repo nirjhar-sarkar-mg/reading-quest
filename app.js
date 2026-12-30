@@ -1,4 +1,4 @@
-/* Reading Quest: reading comprehension, vocabulary collection, SAT/GRE word bank, weekly adaptive test. */
+/* Reading Quest: reading comprehension, vocabulary collection, word bank, weekly adaptive test. */
 (function(){
 "use strict";
 
@@ -10,13 +10,15 @@ const LEVEL_TIER = {easy:1,medium:2,hard:3};
 const UNLOCK_NEED = 4;      /* strong scores needed at a level to unlock the next */
 const STRONG = 0.8;         /* 4 of 5 correct counts as a strong score */
 const TEST_LEN = 15;
+/* the word files store the lists as "SAT" and "GRE"; learners only ever see these names */
+const LIST_LABEL = {SAT:"Core", GRE:"Challenge"};
 const BANDS = ["Beginner","Developing","Solid","Advanced","Expert"];
 const BAND_ADVICE = [
   "Keep going with Easy passages and save every new word you meet.",
   "Easy passages are feeling comfortable. Try Medium, and practise your saved words.",
-  "Medium is your home level now. Start on the SAT list in the Word Bank.",
-  "Hard passages and SAT tier 3 words are the right challenge for you.",
-  "Excellent range. Work through the GRE tiers and keep taking the weekly test."
+  "Medium is your home level now. Start on the Core words in the Word Bank.",
+  "Hard passages and tier 3 Core words are the right challenge for you.",
+  "Excellent range. Work through the Challenge words and keep taking the weekly test."
 ];
 
 let PASSAGES = [], BANK = [];
@@ -174,7 +176,7 @@ function toast(msg){ const t=document.getElementById("toast"); t.textContent=msg
 function wordKey(w){ return w.trim().toLowerCase(); }
 function masteryDots(m){ const d = el("span",{class:"mastery","aria-label":"mastery "+m+" of 5"}); for(let i=0;i<5;i++) d.appendChild(el("i",{class:i<m?"on":""})); return d; }
 function tierTag(t){ return el("span",{class:"tag t",text:"Tier "+t}); }
-function listTag(l){ return el("span",{class:"tag "+l.toLowerCase(),text:l}); }
+function listTag(l){ return el("span",{class:"tag "+l.toLowerCase(),text:LIST_LABEL[l]||l}); }
 
 /* ---------- progress logic ---------- */
 function strongCount(level){ return PASSAGES.filter(p=>p.level===level && state.completed[p.id] && state.completed[p.id].best/state.completed[p.id].total >= STRONG).length; }
@@ -572,7 +574,7 @@ function vWords(main){
 function sourceLabel(w){
   if(!w.source) return "";
   if(w.source.startsWith("passage:")){ const p = PASSAGES.find(x=>x.id===w.source.slice(8)); return p?"From “"+p.title+"”":"From a passage"; }
-  if(w.source.startsWith("bank:")) return w.source.slice(5)+" list, tier "+w.tier;
+  if(w.source.startsWith("bank:")) { const l=LIST_LABEL[w.source.slice(5)]; return (l?l+" words":"Weekly test")+", tier "+w.tier; }
   return "Added by you";
 }
 
@@ -611,9 +613,9 @@ function vBank(main){
   const list = view.list || "SAT";
   const tier = view.tier || 0;
   const q = (view.q||"").toLowerCase();
-  ap(main, el("h1",{text:"Word Bank"}), el("p",{class:"muted small",text:"SAT words run from tier 1 (friendly) to tier 3. GRE words run from tier 3 to tier 5 (fierce). Save any word to study it, or learn a batch of ten."}));
+  ap(main, el("h1",{text:"Word Bank"}), el("p",{class:"muted small",text:"Core words run from tier 1 (friendly) to tier 3. Challenge words run from tier 3 to tier 5 (fierce). Save any word to study it, or learn a batch of ten."}));
   const chips = el("div",{class:"chips"});
-  ["SAT","GRE"].forEach(l=>ap(chips, el("button",{type:"button",class:"chip","aria-pressed":list===l?"true":"false",onclick:()=>{view.list=l;view.tier=0;render();}},l+" list")));
+  ["SAT","GRE"].forEach(l=>ap(chips, el("button",{type:"button",class:"chip","aria-pressed":list===l?"true":"false",onclick:()=>{view.list=l;view.tier=0;render();}},LIST_LABEL[l]+" words")));
   ap(main, chips);
   const tiers = [...new Set(BANK.filter(w=>w.l===list).map(w=>w.t))].sort();
   const tchips = el("div",{class:"chips"});
@@ -713,7 +715,7 @@ function vTest(main){
   const wk = weekKey();
   const thisWeek = state.tests.filter(t=>t.week===wk);
   const last = state.tests[state.tests.length-1];
-  ap(main, el("h1",{text:"Weekly test"}), el("p",{class:"muted small",text:"A computer-adaptive vocabulary test: each right answer brings a harder word, each miss an easier one. "+TEST_LEN+" questions drawn from the SAT and GRE lists and from your own saved words."}));
+  ap(main, el("h1",{text:"Weekly test"}), el("p",{class:"muted small",text:"A computer-adaptive vocabulary test: each right answer brings a harder word, each miss an easier one. "+TEST_LEN+" questions drawn from the Core and Challenge words and from your own saved words."}));
   ap(main, el("div",{class:"card"},
     el("div",{class:"row between"},
       el("div",{},
