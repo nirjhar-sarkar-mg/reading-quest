@@ -26,7 +26,7 @@ let state = freshState();
 let view = {name:"home"};
 
 function freshState(){
-  return {v:1, updatedAt:0, name:"", unlockAll:false, pacing:true, pace:{passages:1, words:5}, parentHash:"", fontScale:1,
+  return {v:1, updatedAt:0, name:"", unlockAll:false, pacing:true, pace:{passages:1, words:5}, parentHash:"", fontScale:1, accent:"en-GB",
           completed:{}, words:{}, tests:[], activity:{}, bankSeen:{}, daily:{}, removed:{}, resetAt:0, settingsAt:0};
 }
 function todayKey(d){ d = d||new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
@@ -109,7 +109,7 @@ function idle(){ const a=document.activeElement; return ["home","read","words","
 function refreshView(){ if(idle()){ const y=window.scrollY; render(); window.scrollTo(0,y); } }
 function normalize(s){ const f=freshState(); const o=Object.assign(f, s); o.pace=Object.assign({passages:1,words:5}, s.pace||{}); if(typeof o.pacing!=="boolean") o.pacing=true; o.daily=o.daily||{}; o.removed=o.removed||{}; return o; }
 /* combine two copies of the learner's progress, so no device ever erases another one's work */
-const SETTINGS = ["name","unlockAll","pacing","pace","parentHash","fontScale"];
+const SETTINGS = ["name","unlockAll","pacing","pace","parentHash","fontScale","accent"];
 function sinceReset(s, t){
   const o = normalize(JSON.parse(JSON.stringify(s)));
   if((s.resetAt||0)>=t) return o;
@@ -177,6 +177,36 @@ function wordKey(w){ return w.trim().toLowerCase(); }
 function masteryDots(m){ const d = el("span",{class:"mastery","aria-label":"mastery "+m+" of 5"}); for(let i=0;i<5;i++) d.appendChild(el("i",{class:i<m?"on":""})); return d; }
 function tierTag(t){ return el("span",{class:"tag t",text:"Tier "+t}); }
 function listTag(l){ return el("span",{class:"tag "+l.toLowerCase(),text:LIST_LABEL[l]||l}); }
+
+/* ---------- listen: words are read aloud by the voices built into the device, so this works offline ---------- */
+const ACCENTS = [["en-GB","British"],["en-IN","Indian"],["en-US","American"]];
+const GOOD_VOICES = /^(Daniel|Kate|Serena|Stephanie|Martha|Arthur|Oliver|Jamie|Samantha|Ava|Allison|Susan|Zoe|Alex|Tom|Evan|Nathan|Joelle|Rishi|Veena|Isha|Neel|Sangeeta|Google|Microsoft)/i;
+const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+let lastSaid = {word:"", at:0, slow:false}, utterance = null;
+if(canSpeak) speechSynthesis.getVoices();          /* some browsers only start loading voices when asked */
+function pickVoice(){
+  const english = speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang)), want = state.accent.toLowerCase();
+  const score = v=>(v.lang.replace("_","-").toLowerCase()===want?100:0)+(GOOD_VOICES.test(v.name)?50:0)+(/premium|enhanced|natural/i.test(v.name)?10:0)+(v.localService?5:0);
+  return english.sort((a,b)=>score(b)-score(a))[0] || null;      /* "good" voices keep the Mac's joke voices out */
+}
+function speak(word){
+  if(!canSpeak) return;
+  const again = lastSaid.word===word && Date.now()-lastSaid.at<8000, slow = again && !lastSaid.slow;
+  lastSaid = {word, at:Date.now(), slow};
+  if(speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+  const u = utterance = new SpeechSynthesisUtterance(word), v = pickVoice();
+  if(v) u.voice = v;
+  u.lang = v ? v.lang.replace("_","-") : state.accent; u.rate = slow ? 0.5 : 0.85;
+  u.onerror = e=>{ if(utterance===u && !["canceled","interrupted"].includes(e.error)) toast("This device could not read the word aloud"); };
+  speechSynthesis.speak(u);
+}
+const SPEAKER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15 9a4.2 4.2 0 0 1 0 6M17.6 6.5a7.8 7.8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+function listen(word){ return canSpeak ? el("button",{type:"button",class:"say","aria-label":"Listen to "+word,title:"Listen. Press again to hear it slowly",html:SPEAKER_SVG,onclick:()=>speak(word)}) : null; }
+/* plain passage text where every word can be tapped to hear it */
+function tappable(text){
+  if(!canSpeak) return [text];
+  return text.split(/([A-Za-zÀ-ÿ]+(?:['’-][A-Za-zÀ-ÿ]+)*)/).map((t,i)=> i%2 ? el("span",{class:"sw",onclick:(e)=>{ if(String(getSelection())) return; const n=e.currentTarget; n.classList.add("said"); setTimeout(()=>n.classList.remove("said"),900); speak(t); }}, t) : t);
+}
 
 /* ---------- progress logic ---------- */
 function strongCount(level){ return PASSAGES.filter(p=>p.level===level && state.completed[p.id] && state.completed[p.id].best/state.completed[p.id].total >= STRONG).length; }
@@ -397,7 +427,7 @@ function vPassage(main){
   ap(main, el("div",{},
     el("div",{class:"eyebrow",text:LEVEL_LABEL[p.level]+" · "+p.topic}),
     el("h1",{text:p.title}),
-    el("p",{class:"small muted",text:"Highlighted words are new words to learn. Tap one to see what it means and save it."})));
+    el("p",{class:"small muted",text:"Highlighted words are new words to learn. Tap one to see what it means, hear it and save it."+(canSpeak?" Tap any other word to hear it. Tap again to hear it slowly.":"")})));
 
   const reader = el("div",{class:"card reader"});
   for(const para of p.text){ ap(reader, highlightPara(para, p)); }
@@ -484,16 +514,16 @@ function highlightPara(text, p){
   const re = new RegExp("\\b("+stems.map(s=>s.re).join("|")+")\\w*", "gi");
   let last=0, m;
   while((m = re.exec(text))){
-    ap(para, text.slice(last, m.index));
+    ap(para, tappable(text.slice(last, m.index)));
     const hit = m[0];
     const found = stems.find(s=>new RegExp("^"+s.re,"i").test(hit));
-    if(!found){ ap(para, hit); last = m.index + hit.length; continue; }
+    if(!found){ ap(para, tappable(hit)); last = m.index + hit.length; continue; }
     const v = found.v;
     const saved = !!state.words[wordKey(v.word)];
     ap(para, el("button",{type:"button",class:"vw"+(saved?" saved":""),onclick:()=>openSheet(v, "passage:"+p.id, LEVEL_TIER[p.level])}, hit));
     last = m.index + hit.length;
   }
-  ap(para, text.slice(last));
+  ap(para, tappable(text.slice(last)));
   return para;
 }
 function vocabItem(v, source, tier){
@@ -502,7 +532,7 @@ function vocabItem(v, source, tier){
   const btn = el("button",{class:"btn sm "+(saved?"saved":""),onclick:()=>{ if(saved){ removeWord(k); toast("Removed"); } else { saveWord(v, source, tier); toast("Saved to My Words"); } render(); }}, saved?"✓ Saved":"+ Save");
   return el("div",{class:"vitem"},
     el("div",{class:"body"},
-      el("div",{}, el("span",{class:"w",text:v.word||v.w}), el("span",{class:"pos",text:v.pos||v.p||""})),
+      el("div",{}, el("span",{class:"w",text:v.word||v.w}), el("span",{class:"pos",text:v.pos||v.p||""}), listen(v.word||v.w)),
       el("div",{text:v.meaning||v.m}),
       el("div",{class:"ex",text:"“"+(v.example||v.e)+"”"})),
     btn);
@@ -514,7 +544,7 @@ function openSheet(v, source, tier){
   const saved = !!state.words[k];
   ap(s, 
     el("div",{class:"row between"},
-      el("div",{}, el("span",{class:"w",text:v.word||v.w}), el("span",{class:"pos",text:v.pos||v.p||""})),
+      el("div",{}, el("span",{class:"w",text:v.word||v.w}), el("span",{class:"pos",text:v.pos||v.p||""}), listen(v.word||v.w)),
       el("button",{class:"btn ghost sm","aria-label":"Close",onclick:closeSheet},"✕")),
     el("p",{style:"margin:6px 0",text:v.meaning||v.m}),
     el("p",{class:"small muted",style:"font-style:italic",text:"“"+(v.example||v.e)+"”"}),
@@ -550,7 +580,7 @@ function vWords(main){
     for(const [k,w] of rows){
       ap(list, el("div",{class:"vitem"},
         el("div",{class:"body"},
-          el("div",{}, el("span",{class:"w",text:w.word}), el("span",{class:"pos",text:w.pos}), masteryDots(w.mastery)),
+          el("div",{}, el("span",{class:"w",text:w.word}), el("span",{class:"pos",text:w.pos}), listen(w.word), masteryDots(w.mastery)),
           el("div",{text:w.meaning}),
           w.example?el("div",{class:"ex",text:"“"+w.example+"”"}):null,
           el("div",{class:"tiny muted",style:"margin-top:4px",text:sourceLabel(w)+" · added "+fmtDate(w.addedAt)})),
@@ -597,7 +627,7 @@ function vPractice(main){
   if(!w){ view.i++; return render(); }
   ap(main, el("div",{class:"progress"}, el("i",{style:"width:"+(view.i/view.deck.length*100)+"%"})));
   const card = el("div",{class:"flash"},
-    el("div",{class:"w",text:w.word}), el("div",{class:"pos",text:w.pos}),
+    el("div",{class:"w",text:w.word}), el("div",{class:"pos",text:w.pos}), listen(w.word),
     view.flipped ? el("div",{class:"m",text:w.meaning}) : null,
     view.flipped && w.example ? el("div",{class:"e",text:"“"+w.example+"”"}) : null);
   ap(main, el("div",{class:"card"}, card,
@@ -639,7 +669,7 @@ function vBank(main){
       const k=wordKey(w.w), saved=!!state.words[k];
       ap(lst, el("div",{class:"vitem"},
         el("div",{class:"body"},
-          el("div",{}, el("span",{class:"w",text:w.w}), el("span",{class:"pos",text:w.p}), " ", listTag(w.l), " ", tierTag(w.t), saved?masteryDots(state.words[k].mastery):null),
+          el("div",{}, el("span",{class:"w",text:w.w}), el("span",{class:"pos",text:w.p}), listen(w.w), " ", listTag(w.l), " ", tierTag(w.t), saved?masteryDots(state.words[k].mastery):null),
           el("div",{text:w.m}), el("div",{class:"ex",text:"“"+w.e+"”"})),
         el("button",{class:"btn sm "+(saved?"saved":""),onclick:()=>{ if(saved){removeWord(k);toast("Removed");} else {saveWord(w,"bank:"+w.l,w.t);toast("Saved to My Words");} render(); }}, saved?"✓ Saved":"+ Save")));
     });
@@ -670,7 +700,7 @@ function vLearn(main){
   ap(main, el("div",{class:"card"},
     el("div",{class:"flash"},
       el("div",{class:"row",style:"justify-content:center"}, listTag(w.l), tierTag(w.t)),
-      el("div",{class:"w",text:w.w}), el("div",{class:"pos",text:w.p}),
+      el("div",{class:"w",text:w.w}), el("div",{class:"pos",text:w.p}), listen(w.w),
       view.flipped?el("div",{class:"m",text:w.m}):null,
       view.flipped?el("div",{class:"e",text:"“"+w.e+"”"}):null),
     el("div",{class:"row",style:"margin-top:14px;justify-content:center"},
@@ -759,7 +789,7 @@ function vTestRun(main){
   ap(main, el("div",{class:"progress"}, el("i",{style:"width:"+(t.i/TEST_LEN*100)+"%"})));
   const card = el("div",{class:"card"});
   ap(card, el("div",{class:"eyebrow",text:"Tier "+item.tier+(item.target.saved?" · from My Words":"")}));
-  ap(card, el("div",{class:"test-q"}, item.prompt.pre, el("b",{text:item.prompt.b}), item.prompt.post));
+  ap(card, el("div",{class:"test-q"}, item.prompt.pre, el("b",{text:item.prompt.b}), item.prompt.post, item.type==="word2def"?listen(item.target.word):null));
   const opts = el("div",{class:"opts"});
   item.options.forEach((o,oi)=>{
     let cls="opt";
@@ -769,7 +799,7 @@ function vTestRun(main){
   ap(card, opts);
   if(t.locked){
     const ok = t.picked===item.correct;
-    ap(card, el("div",{class:"explain"}, el("strong",{text:ok?"Correct. ":"Not this time. "}), el("span",{text:item.target.word+" ("+item.target.pos+"): "+item.target.meaning+" · “"+item.target.example+"”"})));
+    ap(card, el("div",{class:"explain"}, el("strong",{text:ok?"Correct. ":"Not this time. "}), el("span",{text:item.target.word+" ("+item.target.pos+"): "+item.target.meaning+" · “"+item.target.example+"”"}), listen(item.target.word)));
     ap(card, el("div",{class:"row",style:"margin-top:12px"}, el("button",{class:"btn primary",id:"nextq",onclick:nextTestQ}, t.i+1>=TEST_LEN?"See result":"Next →")));
     setTimeout(()=>{ const b=document.getElementById("nextq"); if(b) b.focus(); },0);
   }
@@ -864,6 +894,7 @@ function vParent(main){
   const nameF = el("div",{class:"card stack"},
     el("div",{class:"field"}, el("label",{for:"learner-name",text:"Learner's first name"}), el("input",{id:"learner-name",value:state.name,placeholder:"Shown on the home screen",onchange:(e)=>{state.name=e.target.value.trim();touchSettings();save();toast("Saved");}})),
     el("div",{class:"switch"}, el("div",{}, el("strong",{text:"Reading text size"}), el("div",{class:"small muted",text:"Also adjustable inside each passage."})), el("div",{class:"fs-ctl"}, el("button",{type:"button","aria-label":"Smaller",onclick:()=>{state.fontScale=Math.max(.85,+(state.fontScale-0.1).toFixed(2));touchSettings();save();render();}},"A−"), el("button",{type:"button","aria-label":"Larger",onclick:()=>{state.fontScale=Math.min(1.6,+(state.fontScale+0.1).toFixed(2));touchSettings();save();render();}},"A+"))));
+  if(canSpeak) ap(nameF, el("div",{class:"row between"}, el("div",{class:"field",style:"flex:1"}, el("label",{for:"accent",text:"Voice for reading words aloud"}), el("select",{id:"accent",onchange:(e)=>{ state.accent=e.target.value; touchSettings(); save(); speak("pronunciation"); }}, ...ACCENTS.map(([v,l])=>el("option",{value:v,selected:state.accent===v?true:null,text:l})))), el("div",{}, el("div",{class:"small muted",text:"Try it"}), listen("pronunciation"))));
   ap(main, nameF);
   /* progress detail */
   const det = el("div",{class:"card stack"}, el("h2",{text:"Progress detail"}));
