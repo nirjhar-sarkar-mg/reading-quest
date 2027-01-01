@@ -178,12 +178,30 @@ function masteryDots(m){ const d = el("span",{class:"mastery","aria-label":"mast
 function tierTag(t){ return el("span",{class:"tag t",text:"Tier "+t}); }
 function listTag(l){ return el("span",{class:"tag "+l.toLowerCase(),text:LIST_LABEL[l]||l}); }
 
-/* ---------- listen: words are read aloud by the voices built into the device, so this works offline ---------- */
-const ACCENTS = [["en-GB","British"],["en-IN","Indian"],["en-US","American"]];
+/* ---------- listen: recorded words first, the device's own voice for anything not recorded ---------- */
+const ACCENTS = [["en-GB","Clear recordings (British)"],["en-IN","This device's Indian voice"],["en-US","This device's American voice"]];
+/* recordings come in packs {word: base64 mp3} from the private repository and are kept on the device for offline use */
+const AUDIO_CACHE = "reading-quest-audio", CLIPS = new Map(), packsIn = new Set();
+let player = null, packsLoading = null;
+function clipKey(w){ return w.trim().toLowerCase().replace(/’/g,"'"); }
+function loadPacks(l){ if(!packsLoading) packsLoading = fetchPacks(l).catch(()=>{}).finally(()=>{ packsLoading=null; }); return packsLoading; }
+async function fetchPacks(l){
+  const store = "caches" in window ? await caches.open(AUDIO_CACHE).catch(()=>null) : null, at = n=>appUrl()+"audio/"+n;
+  const use = (n,t)=>{ for(const [w,b] of Object.entries(JSON.parse(t))) CLIPS.set(w,b); packsIn.add(n); };
+  if(store) for(const q of await store.keys()){ const n=q.url.split("/").pop(); if(!packsIn.has(n)) try{ use(n, await (await store.match(q)).text()); }catch(e){ await store.delete(q); } }
+  const raw = async f=>{ const r = await gh(l, "/contents/audio/"+f, {signal:AbortSignal.timeout(120000)}, "application/vnd.github.raw+json"); if(!r.ok) throw new Error("audio "+r.status); return r.text(); };
+  for(const n of JSON.parse(await raw("index.json"))) if(!packsIn.has(n)){ const t = await raw(n); use(n,t); if(store) await store.put(at(n), new Response(t)).catch(()=>{}); }
+}
+function playClip(b64, slow, fallback){
+  if(player) player.pause();
+  const a = player = new Audio("data:audio/mpeg;base64,"+b64);
+  a.preservesPitch = a.webkitPreservesPitch = true; a.defaultPlaybackRate = a.playbackRate = slow ? 0.65 : 1;
+  a.play().catch(e=>{ if(player===a && e.name!=="AbortError") fallback(); });
+}
 const GOOD_VOICES = /^(Daniel|Kate|Serena|Stephanie|Martha|Arthur|Oliver|Jamie|Samantha|Ava|Allison|Susan|Zoe|Alex|Tom|Evan|Nathan|Joelle|Rishi|Veena|Isha|Neel|Sangeeta|Google|Microsoft)/i;
-const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+const canTalk = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window, canSpeak = canTalk || "Audio" in window;
 let lastSaid = {word:"", at:0, slow:false}, utterance = null;
-if(canSpeak) speechSynthesis.getVoices();          /* some browsers only start loading voices when asked */
+if(canTalk) speechSynthesis.getVoices();          /* some browsers only start loading voices when asked */
 function pickVoice(){
   const english = speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang)), want = state.accent.toLowerCase();
   const score = v=>(v.lang.replace("_","-").toLowerCase()===want?100:0)+(GOOD_VOICES.test(v.name)?50:0)+(/premium|enhanced|natural/i.test(v.name)?10:0)+(v.localService?5:0);
@@ -193,6 +211,12 @@ function speak(word){
   if(!canSpeak) return;
   const again = lastSaid.word===word && Date.now()-lastSaid.at<8000, slow = again && !lastSaid.slow;
   lastSaid = {word, at:Date.now(), slow};
+  const clip = state.accent==="en-GB" ? CLIPS.get(clipKey(word)) : null;
+  if(canTalk && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+  if(clip) playClip(clip, slow, ()=>deviceSpeak(word, slow)); else { if(player) player.pause(); deviceSpeak(word, slow); }
+}
+function deviceSpeak(word, slow){
+  if(!canTalk){ toast("This word has no recording yet"); return; }
   if(speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
   const u = utterance = new SpeechSynthesisUtterance(word), v = pickVoice();
   if(v) u.voice = v;
@@ -894,7 +918,7 @@ function vParent(main){
   const nameF = el("div",{class:"card stack"},
     el("div",{class:"field"}, el("label",{for:"learner-name",text:"Learner's first name"}), el("input",{id:"learner-name",value:state.name,placeholder:"Shown on the home screen",onchange:(e)=>{state.name=e.target.value.trim();touchSettings();save();toast("Saved");}})),
     el("div",{class:"switch"}, el("div",{}, el("strong",{text:"Reading text size"}), el("div",{class:"small muted",text:"Also adjustable inside each passage."})), el("div",{class:"fs-ctl"}, el("button",{type:"button","aria-label":"Smaller",onclick:()=>{state.fontScale=Math.max(.85,+(state.fontScale-0.1).toFixed(2));touchSettings();save();render();}},"A−"), el("button",{type:"button","aria-label":"Larger",onclick:()=>{state.fontScale=Math.min(1.6,+(state.fontScale+0.1).toFixed(2));touchSettings();save();render();}},"A+"))));
-  if(canSpeak) ap(nameF, el("div",{class:"row between"}, el("div",{class:"field",style:"flex:1"}, el("label",{for:"accent",text:"Voice for reading words aloud"}), el("select",{id:"accent",onchange:(e)=>{ state.accent=e.target.value; touchSettings(); save(); speak("pronunciation"); }}, ...ACCENTS.map(([v,l])=>el("option",{value:v,selected:state.accent===v?true:null,text:l})))), el("div",{}, el("div",{class:"small muted",text:"Try it"}), listen("pronunciation"))));
+  if(canSpeak) ap(nameF, el("div",{class:"row between"}, el("div",{class:"field",style:"flex:1"}, el("label",{for:"accent",text:"Voice for hearing words"}), el("select",{id:"accent",onchange:(e)=>{ state.accent=e.target.value; touchSettings(); save(); speak("pronunciation"); }}, ...ACCENTS.map(([v,l])=>el("option",{value:v,selected:state.accent===v?true:null,text:l})))), el("div",{}, el("div",{class:"small muted",text:"Try it"}), listen("pronunciation"))));
   ap(main, nameF);
   /* progress detail */
   const det = el("div",{class:"card stack"}, el("h2",{text:"Progress detail"}));
@@ -941,7 +965,7 @@ async function unlink(){
   await syncNow();
   if(meta.dirty || syncError){ toast("Progress is not synced yet. Connect to the internet first"); return; }
   link = null; parentOpen = false; clearTimeout(pushTimer);
-  try{ for(const k of [LINK_KEY, META_KEY, LS_KEY, CONTENT_KEY]) localStorage.removeItem(k); sessionStorage.removeItem("rq.parent"); }catch(e){}
+  try{ for(const k of [LINK_KEY, META_KEY, LS_KEY, CONTENT_KEY]) localStorage.removeItem(k); await caches.delete(AUDIO_CACHE); sessionStorage.removeItem("rq.parent"); }catch(e){}
   location.reload();
 }
 /* first open: nothing is shown until this device has the key */
@@ -992,7 +1016,7 @@ async function checkApp(){
   if(appCode===null) appCode = code;
   else if(code!==appCode && idle()){ if(meta.dirty) await syncNow(); location.reload(); }
 }
-function refreshAll(){ lastCheck = Date.now(); checkApp().catch(()=>{}); return link ? loadContent(link).catch(()=>{}) : Promise.resolve(); }
+function refreshAll(){ lastCheck = Date.now(); checkApp().catch(()=>{}); if(link) loadPacks(link); return link ? loadContent(link).catch(()=>{}) : Promise.resolve(); }
 function wake(){
   if(!link || document.visibilityState!=="visible") return;
   syncNow();
@@ -1000,6 +1024,7 @@ function wake(){
   if(view.name==="home") refreshView();         /* a new day may have started while the app stayed open */
 }
 function run(){
+  if(link) loadPacks(link);
   render(); if(running) return; running = true;
   document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden") flush(); else wake(); });
   window.addEventListener("focus", wake); window.addEventListener("online", syncNow);
